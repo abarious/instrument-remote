@@ -8,6 +8,7 @@
 class InstrumentInterface;
 enum class IoStatus;
 struct IoResult;
+class QElapsedTimer;
 
 enum class ConnectionState
 {
@@ -41,9 +42,32 @@ signals:
 
 protected:
     InstrumentInterface* instrumentInterface() const;
-    virtual IoResult initialize(int timeoutMs) = 0;
-    virtual IoResult sendCommand(const QByteArray& command, int timeoutMs);
     void setConnectionState(ConnectionState state);
+
+protected:
+    virtual IoResult initialize(int timeoutMs);
+    virtual IoResult sendCommand(const QByteArray& command, int timeoutMs);
+    virtual IoResult queryLine(const QByteArray& command, QByteArray& response, int timeoutMs);
+
+private:
+    virtual IoResult checkErrors(
+        const QByteArray& command,
+        int timeoutMs,
+        QElapsedTimer& timer);
+
+    virtual IoResult communicate(
+        const QByteArray& command,
+        QByteArray* response,
+        int maxReplyBytes,
+        int timeoutMs,
+        QElapsedTimer& timer,
+        int expectedRelpyLines=1);
+
+    virtual IoResult performCommunication(
+        const QByteArray& command,
+        QByteArray* response,
+        int maxReplyBytes,
+        int timeoutMs);
 
 private:
     std::unique_ptr<InstrumentInterface> _instInterface;

@@ -9,12 +9,16 @@ CONFIG += c++17
 #DEFINES += QT_DISABLE_DEPRECATED_BEFORE=0x060000    # disables all the APIs deprecated before Qt 6.0.0
 
 SOURCES += \
-    # devices/instrument_driver.cpp \
+    communication/instrument_interface.cpp \
+    devices/instrument_driver.cpp \
     main.cpp \
     mainwindow.cpp
 
 HEADERS += \
-    # devices/instrument_driver.h \
+    common/common.h \
+    communication/instrument_interface.h \
+    communication/io_result.h \
+    devices/instrument_driver.h \
     mainwindow.h
 
 FORMS += \
