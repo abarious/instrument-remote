@@ -9,6 +9,7 @@ class InstrumentInterface;
 enum class IoStatus;
 struct IoResult;
 class QElapsedTimer;
+class QTimer;
 
 enum class ConnectionState
 {
@@ -35,10 +36,14 @@ public:
 public slots:
     void connectToInstrument(int timeoutMs);
     void disconnectFromInstrument(int timeoutMs);
+    virtual void refreshSettings();
 
 signals:
     void sigConnectionStateChanged(ConnectionState state);
     void sigError(IoStatus status, const QString& message);
+    void sigIdentityReady(const QString& identity);
+    // void sigSettingsReady(const & settings);
+    void sigRequestFinished();
 
 protected:
     InstrumentInterface* instrumentInterface() const;
@@ -61,7 +66,7 @@ private:
         int maxReplyBytes,
         int timeoutMs,
         QElapsedTimer& timer,
-        int expectedRelpyLines=1);
+        int expectedReplyLines=1);
 
     virtual IoResult performCommunication(
         const QByteArray& command,
@@ -70,9 +75,18 @@ private:
         int timeoutMs);
 
 private:
+    virtual void invalidateStream();
+    void scheduleReconnect();
+
+private slots:
+    void attemptReconnect();
+
+private:
     std::unique_ptr<InstrumentInterface> _instInterface;
     ConnectionState _connectionState = ConnectionState::Disconnected;
 
+    QTimer* _reconnectTimer = nullptr;
+    bool    _autoReconnectEnabled = true;
 };
 
 #endif // INSTRUMENT_DRIVER_H

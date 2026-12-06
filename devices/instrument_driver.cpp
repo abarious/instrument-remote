@@ -4,12 +4,18 @@
 #include "communication/instrument_interface.h"
 
 #include <QElapsedTimer>
+#include <QTimer>
 
 InstrumentDriver::InstrumentDriver(
     std::unique_ptr<InstrumentInterface> instInterface, QObject *parent)
     : QObject(parent), _instInterface(std::move(instInterface))
 {
     Q_ASSERT(_instInterface);
+
+    _reconnectTimer = new QTimer(this);
+    _reconnectTimer->setSingleShot(true);
+
+    connect(_reconnectTimer, &QTimer::timeout, this, &InstrumentDriver::attemptReconnect);
 }
 
 
@@ -33,6 +39,10 @@ void InstrumentDriver::connectToInstrument(int timeoutMs)
         return;
     }
 
+    // Enable automatic reconnection for this connection session.
+    _autoReconnectEnabled = true;
+    _reconnectTimer->stop();
+
     setConnectionState(ConnectionState::Connecting);
 
     IoResult result = _instInterface->open(timeoutMs);
@@ -50,7 +60,7 @@ void InstrumentDriver::connectToInstrument(int timeoutMs)
         IoResult closeResult = _instInterface->close(timeoutMs);
         if (closeResult.status != IoStatus::Success) {
             emit sigError(closeResult.status, closeResult.errorMessage);
-            return; // Remain Disconnecting
+            // return; // Remain Disconnecting
         }
 
         setConnectionState(ConnectionState::Disconnected);
@@ -67,13 +77,17 @@ void InstrumentDriver::disconnectFromInstrument(int timeoutMs)
         return;
     }
 
-    if (_connectionState == ConnectionState::Disconnected) {
+    if (_connectionState == ConnectionState::Connecting ||
+        _connectionState == ConnectionState::Disconnecting) {
+        emit sigError(IoStatus::Error, QStringLiteral("Device cannot disconncet in its current state."));
         return;
     }
 
-    if (_connectionState != ConnectionState::Connected &&
-        _connectionState != ConnectionState::Disconnecting) {
-        emit sigError(IoStatus::Error, QStringLiteral("Device cannot disconncet in its current state."));
+    // Disable automatic reconnection after a manual disconnection
+    _autoReconnectEnabled = false;
+    _reconnectTimer->stop();
+
+    if (_connectionState == ConnectionState::Disconnected) {
         return;
     }
 
@@ -82,7 +96,6 @@ void InstrumentDriver::disconnectFromInstrument(int timeoutMs)
     IoResult result = _instInterface->close(timeoutMs);
     if (result.status != IoStatus::Success) {
         emit sigError(result.status, result.errorMessage);
-        return;
     }
     setConnectionState(ConnectionState::Disconnected);
 }
@@ -105,35 +118,110 @@ void InstrumentDriver::setConnectionState(ConnectionState state)
 
 IoResult InstrumentDriver::communicate(
     const QByteArray& command, QByteArray* response, int maxReplyBytes,
-    int timeoutMs, QElapsedTimer& timer, int expectedRelpyLines)
+    int timeoutMs, QElapsedTimer& timer, int expectedReplyLines)
 {
+
     if (response != nullptr) {
         response->clear();
     }
 
+    // Validate communication parameters.
+    if (timeoutMs <= 0 ||
+        (response != nullptr &&
+         (maxReplyBytes <= 0 || expectedReplyLines <= 0))) {
+        return failure(IoStatus::Error, QStringLiteral("Invalid communication parameters."));
+    }
+
+
     if (command.isEmpty() || command.contains('\r') || command.contains('\n')) {
-        return failure(IoStatus::Error, QStringLiteral(""));
+        return failure(IoStatus::Error, QStringLiteral("")); /// TODO: write a message
     }
 
     const int writeTimeoutMs = remainingTime(timer, timeoutMs);
     if (writeTimeoutMs <= 0) {
-        return failure(IoStatus::Timeout, QStringLiteral(""));
+        return failure(IoStatus::Timeout, QStringLiteral("Write timed out."));
     }
 
     const QByteArray message = command + '\n';
     IoResult result = _instInterface->write(message, writeTimeoutMs);
     if (result.status != IoStatus::Success || result.bytesTransferred != message.size()) {
+        invalidateStream();
+        if (result.status != IoStatus::Success) {
+            return result;
+        }
+        return failure(IoStatus::Error, QStringLiteral("Message was only partly written"));
+    }
 
+    if (response == nullptr) {
+        return success();
+    }
+
+    while (true) {
+        const int readTimeoutMs = remainingTime(timer, timeoutMs);
+
+        if (readTimeoutMs <= 0) {
+            invalidateStream();
+            return failure(IoStatus::Timeout, QStringLiteral("Reply timed out."));
+        }
+
+        const int remainingBytes = 1 + maxReplyBytes - response->size();
+        result = _instInterface->read(remainingBytes , readTimeoutMs);
+
+        if (result.status != IoStatus::Success) {
+            invalidateStream();
+            return result;
+        }
+
+        // if (result.data.isEmpty()) {
+        //     invalidateStream();
+        //     return failure(IoStatus::Error, QStringLiteral("No response data received."));
+        // }
+
+        response->append(result.data);
+        if (response->size() > maxReplyBytes) {
+            invalidateStream();
+            return failure(IoStatus::Error, QStringLiteral("Reply exceeds maximum allowed size."));
+        }
+
+        if (response->size() == maxReplyBytes && !response->endsWith('\n')) {
+            invalidateStream();
+            return failure(IoStatus::Error,
+                           QStringLiteral("Reply reached maximum size without a terminator."));
+        }
+
+        const int receivedLines = response->count('\n');
+        if (receivedLines < expectedReplyLines) {
+            continue;
+        }
+        if (receivedLines != expectedReplyLines || !response->endsWith('\n')) {
+            invalidateStream();
+            return failure(IoStatus::Error, QStringLiteral("Reply contains extra data."));
+        }
+
+        response->chop(1);
+        if (response->endsWith('\r')) {
+            response->chop(1);
+        }
+
+        QByteArray printableResponse = *response;
+        printableResponse.replace("\r\n", "\n");
+        printableResponse.replace('\n', ' ');
+
+        if (!isAsciiLine(printableResponse)) {
+            invalidateStream();
+            return failure(IoStatus::Error, QStringLiteral("Reply is not printable ASCII."));
+        }
+        return success();
     }
 }
 
 IoResult InstrumentDriver::performCommunication(
-    const QByteArray& command, QByteArray* response,int timeoutMs, int responseMaxSize)
+    const QByteArray& command, QByteArray* response, int maxReplyBytes, int timeoutMs)
 {
     QElapsedTimer timer;
     timer.start();
 
-    IoResult result = communicate(command, response, responseMaxSize, timeoutMs, timer);
+    IoResult result = communicate(command, response, maxReplyBytes, timeoutMs, timer);
 
     if (result.status != IoStatus::Success) {
         return result;
@@ -142,6 +230,53 @@ IoResult InstrumentDriver::performCommunication(
     return checkErrors(command, timeoutMs, timer);
 }
 
+void InstrumentDriver::invalidateStream()
+{
+    if (_connectionState != ConnectionState::Connected) {
+        return;
+    }
+
+    setConnectionState(ConnectionState::Disconnecting);
+    const IoResult result = _instInterface->close(1000);
+
+    if (result.status != IoStatus::Success) {
+        emit sigError(result.status, result.errorMessage);
+    }
+
+    setConnectionState(ConnectionState::Disconnected);
+
+    scheduleReconnect();
+}
+
+void InstrumentDriver::scheduleReconnect()
+{
+    if (!_autoReconnectEnabled) {
+        return;
+    }
+
+    if (_connectionState != ConnectionState::Disconnected) {
+        return;
+    }
+
+    if (!_reconnectTimer->isActive()) {
+        _reconnectTimer->start(2000);
+    }
+}
+
+void InstrumentDriver::attemptReconnect()
+{
+    if (!_autoReconnectEnabled) {
+        return;
+    }
+
+    if (_connectionState != ConnectionState::Disconnected) {
+        return;
+    }
+
+    connectToInstrument(5000);
+
+    scheduleReconnect();
+}
 
 IoResult InstrumentDriver::sendCommand(const QByteArray& command, int timeoutMs)
 {
