@@ -55,8 +55,7 @@ protected:
     virtual IoResult queryLine(const QByteArray& command, QByteArray& response, int timeoutMs);
 
 private:
-    virtual IoResult checkErrors(
-        const QByteArray& command,
+    virtual IoResult checkInstrumentErrors(
         int timeoutMs,
         QElapsedTimer& timer);
 

@@ -116,6 +116,67 @@ void InstrumentDriver::setConnectionState(ConnectionState state)
 }
 
 
+IoResult InstrumentDriver::checkInstrumentErrors(
+    int timeoutMs, QElapsedTimer& timer)
+{
+    const int maxErrors = 20;
+    QStringList errors;
+
+    for (int count = 0; count <= maxErrors; ++count) {
+
+        QByteArray response;
+
+        IoResult result = communicate(
+            errorQueryCommand(), &response, 256, timeoutMs, timer);
+
+        if (result.status != IoStatus::Success) {
+            return result;
+        }
+
+        const int separator = response.indexOf(',');
+
+        bool validNumber = false;
+        const int errorNumber =
+            response.left(separator).trimmed().toInt(&validNumber);
+
+        const QString description =
+            QString::fromLatin1(response.mid(separator + 1).trimmed());
+
+        if (separator <= 0 || !validNumber ||
+            (errorNumber != 0 && description.isEmpty())) {
+
+            return failure(
+                IoStatus::Error,
+                QStringLiteral("Invalid instrument error response: %1")
+                    .arg(QString::fromLatin1(response)));
+        }
+
+        // Zero means that the error queue is empty.
+        if (errorNumber == 0) {
+
+            if (errors.isEmpty()) {
+                return success();
+            }
+
+            return failure(
+                IoStatus::Error,
+                QStringLiteral("Instrument errors: %1")
+                    .arg(errors.join(QStringLiteral("; "))));
+        }
+
+        errors.append(QStringLiteral("%1: %2")
+                          .arg(errorNumber)
+                          .arg(description));
+    }
+
+    return failure(
+        IoStatus::Error,
+        QStringLiteral("Instrument error queue exceeded %1 entries: %2")
+            .arg(maxErrors)
+            .arg(errors.join(QStringLiteral("; "))));
+}
+
+
 IoResult InstrumentDriver::communicate(
     const QByteArray& command, QByteArray* response, int maxReplyBytes,
     int timeoutMs, QElapsedTimer& timer, int expectedReplyLines)
