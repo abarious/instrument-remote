@@ -288,7 +288,7 @@ IoResult InstrumentDriver::performCommunication(
         return result;
     }
 
-    return checkErrors(command, timeoutMs, timer);
+    return checkInstrumentErrors(command, timeoutMs, timer);
 }
 
 void InstrumentDriver::invalidateStream()

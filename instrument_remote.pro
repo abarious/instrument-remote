@@ -1,4 +1,4 @@
-QT       += core gui
+QT       += core gui network
 
 greaterThan(QT_MAJOR_VERSION, 4): QT += widgets
 
@@ -10,6 +10,7 @@ CONFIG += c++17
 
 SOURCES += \
     communication/instrument_interface.cpp \
+    communication/network_interface.cpp \
     devices/instrument_driver.cpp \
     main.cpp \
     mainwindow.cpp
@@ -18,6 +19,7 @@ HEADERS += \
     common/common.h \
     communication/instrument_interface.h \
     communication/io_result.h \
+    communication/network_interface.h \
     devices/instrument_driver.h \
     mainwindow.h
 
