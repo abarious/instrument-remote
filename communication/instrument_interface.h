@@ -1,7 +1,7 @@
 #ifndef INSTRUMENT_INTERFACE_H
 #define INSTRUMENT_INTERFACE_H
 
-#include "communication/io_result.h"
+#include "io_result.h"
 #include <QByteArray>
 
 class InstrumentInterface

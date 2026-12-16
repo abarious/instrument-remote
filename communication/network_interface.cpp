@@ -72,7 +72,7 @@ IoResult NetworkInterface::write(const QByteArray& data, int timeoutMs)
     }
 
     if (!_socket || _socket->state() != QAbstractSocket::ConnectedState) {
-        return failure(IoStatus::Error,
+        return failure(IoStatus::ConnectionLost,
                        QStringLiteral("TCP Connection is not open."));
     }
 
@@ -97,13 +97,22 @@ IoResult NetworkInterface::write(const QByteArray& data, int timeoutMs)
                 _socket->abort();
                 return result;
             }
+
+            if (bytesAccepted == 0) {
+                result.status = IoStatus::Error;
+                result.bytesTransferred = acceptedBytes;
+                result.errorMessage = QStringLiteral("TCP write accepted no data.");
+                _socket->abort();
+                return result;
+            }
+
             acceptedBytes += bytesAccepted;
         }
 
         const int remainingMs = timeoutMs - static_cast<int>(timer.elapsed());
         if (remainingMs <= 0) {
             result.status = IoStatus::Timeout;
-            result.bytesTransferred = acceptedBytes - _socket->bytesToWrite();
+            result.bytesTransferred = qMax<qint64>(0, acceptedBytes - _socket->bytesToWrite());
             result.errorMessage = QStringLiteral("TCP write timed out.");
             _socket->abort();
             return result;
@@ -170,7 +179,8 @@ IoResult NetworkInterface::socketFailure(const QString& operation, qint64 bytesT
 
     if (!_socket) {
         return failure(IoStatus::ConnectionLost,
-                       QStringLiteral("%1 failed: TCP socket is not available.").arg(operation));
+                       QStringLiteral("%1 failed: TCP socket is not available.")
+                           .arg(operation));
     }
 
     if (_socket->error() == QAbstractSocket::SocketTimeoutError) {
@@ -183,6 +193,7 @@ IoResult NetworkInterface::socketFailure(const QString& operation, qint64 bytesT
         result.status = IoStatus::Error;
     }
 
-    result.errorMessage = QStringLiteral("%1 failed: %2").arg(operation, _socket->errorString());
+    result.errorMessage = QStringLiteral("%1 failed: %2")
+                              .arg(operation, _socket->errorString());
     return result;
 }
