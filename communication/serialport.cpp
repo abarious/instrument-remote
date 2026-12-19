@@ -58,12 +58,19 @@ IoResult SerialPort::close() {
 
 IoResult SerialPort::write(const QByteArray& data, int timeoutMs)
 {
+    QElapsedTimer timer;
+    timer.start();
+    return write(data, timeoutMs, timer);
+}
+
+IoResult SerialPort::write(const QByteArray& data, int timeoutMs, QElapsedTimer& timer)
+{
     if (timeoutMs <= 0) {
         return failure(IoStatus::Error,
                        QStringLiteral("Write timeout must be positive."));
     }
 
-    if (!_serialPort || _serialPort->isOpen()) {
+    if (!_serialPort || !_serialPort->isOpen()) {
         return failure(IoStatus::ConnectionLost,
                        QStringLiteral("Serial port is not open"));
     }
@@ -72,13 +79,11 @@ IoResult SerialPort::write(const QByteArray& data, int timeoutMs)
         return success();
     }
 
-    QElapsedTimer timer;
-    timer.start();
-    return write(data, timeoutMs, timer);
-}
+    if (!timer.isValid()) {
+        return failure(IoStatus::Error,
+                       QStringLiteral("Elapsed timer has not been started."));
+    }
 
-IoResult SerialPort::write(const QByteArray& data, int timeoutMs, QElapsedTimer& timer)
-{
     IoResult result;
     qint64 acceptedBytes = 0;
     while (acceptedBytes < data.size() || _serialPort->bytesToWrite() > 0) {
@@ -130,10 +135,72 @@ IoResult SerialPort::write(const QByteArray& data, int timeoutMs, QElapsedTimer&
 
 IoResult SerialPort::read(qint64 maxBytes, int timeoutMs)
 {
+    QElapsedTimer timer;
+    timer.start();
+    return read(maxBytes, timeoutMs, timer);
 }
 
 IoResult SerialPort::read(qint64 maxBytes, int timeoutMs, QElapsedTimer& timer)
 {
+    if (timeoutMs <= 0) {
+        return failure(IoStatus::Error,
+                       QStringLiteral("Read time out must be positive."));
+    }
+
+    if (maxBytes <= 0) {
+        return failure(IoStatus::Error,
+                       QStringLiteral("Read size must be positive."));
+    }
+
+    if (!timer.isValid()) {
+        return failure(IoStatus::Error,
+                       QStringLiteral("Elapsed timer has not been started."));
+    }
+
+    if (!isOpen()) {
+        return failure(IoStatus::ConnectionLost,
+                       QStringLiteral("Serial port is not open."));
+    }
+
+    const int remainingMs = timeoutMs - static_cast<int>(timer.elapsed());
+    if (remainingMs <= 0) {
+        return failure(IoStatus::Timeout,
+                       QStringLiteral("Serial read timed out."));
+    }
+
+    if (_serialPort->bytesAvailable() == 0 &&
+        !_serialPort->waitForReadyRead(remainingMs)) {
+
+        if (!_serialPort->isOpen()) {
+            return failure(IoStatus::ConnectionLost,
+                           QStringLiteral("Serial port is no longer open"));
+        }
+        if (_serialPort->error() == QSerialPort::NoError) {
+            return failure(IoStatus::Timeout,
+                           QStringLiteral("Serial read timed out."));
+        }
+        return serialFailure(QStringLiteral("Serial read"));
+    }
+
+    IoResult result;
+    result.data = _serialPort->read(maxBytes);
+    if (result.data.isEmpty()) {
+        if (!_serialPort->isOpen()) {
+            return failure(IoStatus::ConnectionLost,
+                           QStringLiteral("Serial port is no longer open"));
+        }
+
+        if (_serialPort->error() != QSerialPort::NoError) {
+            return serialFailure(QStringLiteral("Serial read"));
+        }
+
+        return failure(IoStatus::Error,
+                       QStringLiteral("Serial read returned no data."));
+    }
+
+    result.status = IoStatus::Success;
+    result.bytesTransferred = result.data.size();
+    return result;
 }
 
 bool SerialPort::isOpen() const {
