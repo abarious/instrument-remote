@@ -40,14 +40,8 @@ IoResult NetworkInterface::open(int timeoutMs)
 
 IoResult NetworkInterface::close(int timeoutMs)
 {
-    if (timeoutMs <= 0) {
-        return failure(IoStatus::Error,
-                       QStringLiteral("Disconnection timeout must be positive."));
-    }
-
     if (_socket) {
-
-        if (_socket->state() == QAbstractSocket::ConnectedState) {
+        if (timeoutMs > 0 && _socket->state() == QAbstractSocket::ConnectedState) {
             _socket->disconnectFromHost();
             if (_socket->state() != QAbstractSocket::UnconnectedState) {
                 _socket->waitForDisconnected(timeoutMs);

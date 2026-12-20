@@ -5,6 +5,9 @@
 
 namespace
 {
+// Serial communication baud rate.
+const int prologixSerialBaudRate = 115200;
+
 // Query the Prologix controller's firmware version.
 const QByteArray prologixVersionCommand = QByteArrayLiteral("++ver\n");
 
@@ -37,6 +40,45 @@ const QString prologixEotEnableCommand = QStringLiteral("++eot_enable %1\n");
 
 // Set the GPIB read timeout in milliseconds.
 const QString prologixReadTimeoutCommand = QStringLiteral("++read_tmo_ms %1\n");
+
+constexpr char ESC = '\x1B';
+
+bool requiresEscape(char c)
+{
+    return c == '\r' || c == '\n' || c == ESC  || c == '+';
+}
+
+QByteArray encodeProgramMessage(const QByteArray& data)
+{
+    QByteArray encodedMessage;
+    encodedMessage.reserve(data.size() * 2);
+    for (int idx = 0; idx < data.size() - 1; ++idx) {
+        char c = data.at(idx);
+        if (requiresEscape(c)) {
+            encodedMessage.append(ESC);
+        }
+        encodedMessage.append(c);
+    }
+    encodedMessage.append('\n');
+    return encodedMessage;
+}
+
+qint64 originalBytesWritten(const QByteArray& data, qint64 encodedBytesWritten)
+{
+    qint64 encodedIdx = 0;
+    qint64 originalCount = 0;
+    for (int idx = 0; idx < data.size(); ++idx) {
+        char c = data.at(idx);
+        qint64 encodedSize = (idx != data.size() - 1 && requiresEscape(c)) ? 2 : 1;
+        if (encodedIdx + encodedSize > encodedBytesWritten) {
+            break;
+        }
+
+        encodedIdx += encodedSize;
+        ++originalCount;
+    }
+    return originalCount;
+}
 
 }
 
@@ -137,7 +179,7 @@ IoResult GPIBInterface::open(int timeoutMs)
     cleanup();
 
     _serialPort = std::make_unique<SerialPort>();
-    IoResult result = _serialPort->open(_portName, 115200);
+    IoResult result = _serialPort->open(_portName, prologixSerialBaudRate);
 
     if (result.status != IoStatus::Success) {
         cleanup();
@@ -193,6 +235,125 @@ IoResult GPIBInterface::open(int timeoutMs)
     _readStarted = false;
     result.bytesTransferred = 0;
     return result;
+}
+
+IoResult GPIBInterface::close(int timeoutMs)
+{
+    IoResult result = success();
+
+    if (timeoutMs <= 0) {
+        result = failure(IoStatus::Error,
+                         QStringLiteral("Disconnection timeout must be positive."));
+    }
+    else if (_serialPort && _serialPort->isOpen()) {
+        QElapsedTimer timer;
+        timer.start();
+
+        result = _serialPort->write(prologixLocalCommand, timeoutMs, timer);
+        if (result.status != IoStatus::Success) {
+            result.errorMessage =
+                QStringLiteral("Failed to return instrument to local control: %1")
+                    .arg(result.errorMessage);
+        }
+    }
+
+    cleanup();
+    return result;
+}
+
+IoResult GPIBInterface::write(const QByteArray& data, int timeoutMs)
+{
+    if (timeoutMs <= 0) {
+        return failure(IoStatus::Error,
+                       QStringLiteral("Write timeout must be positive."));
+    }
+
+    if (!_serialPort || !_serialPort->isOpen()) {
+        return failure(IoStatus::ConnectionLost,
+                       QStringLiteral("GPIB session is not open."));
+    }
+
+    if (data.isEmpty()) {
+        return success();
+    }
+
+    if (!data.endsWith('\n')) {
+        return failure(IoStatus::Error,
+                       QStringLiteral("Prologix requires one LF-terminated program message."));
+    }
+
+    QElapsedTimer timer;
+    timer.start();
+    IoResult result = _serialPort->write(encodeProgramMessage(data), timeoutMs, timer);
+    result.bytesTransferred = originalBytesWritten(data, result.bytesTransferred);
+
+    if (result.status != IoStatus::Success) {
+        cleanup();
+        return result;
+    }
+
+    _readStarted = false;
+    return result;
+}
+
+IoResult GPIBInterface::read(qint64 maxBytes, int timeoutMs)
+{
+    if (timeoutMs <= 0) {
+        return failure(IoStatus::Error,
+                       QStringLiteral("Read timeout must be positive."));
+    }
+
+    if (maxBytes <= 0) {
+        return failure(IoStatus::Error,
+                       QStringLiteral("Read size must be positive."));
+    }
+
+    if (!_serialPort || !_serialPort->isOpen()) {
+        return failure(IoStatus::ConnectionLost,
+                       QStringLiteral("GPIB session is not open."));
+    }
+
+    QElapsedTimer timer;
+    timer.start();
+
+    while (true) {
+        if (!_readStarted) {
+            IoResult result = _serialPort->write(prologixReadCommand, timeoutMs, timer);
+            if (result.status != IoStatus::Success) {
+                cleanup();
+                return result;
+            }
+            _readStarted = true;
+        }
+
+        const int remainingMs = timeoutMs - static_cast<int>(timer.elapsed());
+        if (remainingMs <= 0) {
+            cleanup();
+            return failure(IoStatus::Timeout,
+                           QStringLiteral("Prologix serial read timed out."));
+        }
+
+        int readDeadlineMs = static_cast<int>(timer.elapsed()) + _config.readTimeoutMs + 100;
+        readDeadlineMs = qMin(timeoutMs, readDeadlineMs);
+
+        IoResult result = _serialPort->read(maxBytes, readDeadlineMs, timer);
+        if (result.status == IoStatus::Timeout) {
+            const int remainingMs2 = timeoutMs - static_cast<int>(timer.elapsed());
+            if (remainingMs2 > 0) {
+                _readStarted = false;
+                continue;
+            }
+
+            cleanup();
+            return failure(IoStatus::Timeout,
+                           QStringLiteral("Prologix serial read timed out."));
+        }
+        if (result.status != IoStatus::Success) {
+            cleanup();
+        }
+        return result;
+
+    }
 }
 
 void GPIBInterface::cleanup()
